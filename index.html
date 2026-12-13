@@ -397,6 +397,42 @@
 
                 <div class="ribbon-separator"></div>
 
+                <!-- Layers Group -->
+                <div class="ribbon-group">
+                    <div class="ribbon-group-content">
+                        <div class="ribbon-buttons-row">
+                            <button class="ribbon-btn large" id="btn-layers-panel" title="Show or hide the Layers panel">
+                                <div class="btn-icon large">
+                                    <svg viewBox="0 0 24 24"><path d="M12 3 2 8l10 5 10-5-10-5zm0 9.5L4.2 9 2 10.2l10 5 10-5-2.2-1.2L12 12.5zm0 4-7.8-3.9L2 13.5l10 5 10-5-2.2-1.1L12 16.5z"/></svg>
+                                </div>
+                                <span class="btn-label">Layers</span>
+                            </button>
+                        </div>
+                        <div class="ribbon-buttons-small">
+                            <button class="ribbon-btn small" id="btn-layer-add" title="Add a new layer above the current one">
+                                <span>Add</span>
+                            </button>
+                            <button class="ribbon-btn small" id="btn-layer-dup" title="Duplicate the current layer">
+                                <span>Duplicate</span>
+                            </button>
+                            <button class="ribbon-btn small" id="btn-layer-del" title="Delete the current layer">
+                                <span>Delete</span>
+                            </button>
+                        </div>
+                        <div class="ribbon-buttons-small">
+                            <button class="ribbon-btn small" id="btn-layer-up" title="Move layer up">
+                                <span>Move up</span>
+                            </button>
+                            <button class="ribbon-btn small" id="btn-layer-down" title="Move layer down">
+                                <span>Move down</span>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="ribbon-group-label">Layers</div>
+                </div>
+
+                <div class="ribbon-separator"></div>
+
                 <!-- Colors Group -->
                 <div class="ribbon-group colors-group">
                     <div class="ribbon-group-content">
@@ -519,17 +555,26 @@
                 <canvas id="ruler-v-canvas"></canvas>
             </div>
 
-            <!-- Canvas Container -->
-            <div id="canvas-container">
-                <div id="canvas-wrapper">
-                    <canvas id="main-canvas"></canvas>
-                    <canvas id="preview-canvas"></canvas>
-                    <canvas id="selection-canvas"></canvas>
-                    <!-- Resize handles -->
-                    <div class="resize-handle right" data-handle="e"></div>
-                    <div class="resize-handle bottom" data-handle="s"></div>
-                    <div class="resize-handle corner" data-handle="se"></div>
+            <!-- Canvas + Layers panel side by side -->
+            <div id="workspace">
+                <!-- Canvas Container -->
+                <div id="canvas-container">
+                    <div id="canvas-wrapper">
+                        <canvas id="main-canvas"></canvas>
+                        <canvas id="preview-canvas"></canvas>
+                        <canvas id="selection-canvas"></canvas>
+                        <!-- Resize handles -->
+                        <div class="resize-handle right" data-handle="e"></div>
+                        <div class="resize-handle bottom" data-handle="s"></div>
+                        <div class="resize-handle corner" data-handle="se"></div>
+                    </div>
                 </div>
+
+                <!-- Layers panel -->
+                <aside id="layers-panel">
+                    <div class="layers-panel-header">Layers</div>
+                    <div id="layers-list"></div>
+                </aside>
             </div>
         </div>
 

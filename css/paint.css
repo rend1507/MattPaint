@@ -274,9 +274,23 @@ body {
     cursor: inherit;
 }
 
+/* All layer canvases stack on top of each other inside the wrapper.
+   The wrapper's white background is the paper; transparent layers show it through. */
 #main-canvas {
     display: block;
-    background: white;
+    position: absolute;
+    top: 0;
+    left: 0;
+    background: transparent;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+}
+
+.layer-canvas {
+    position: absolute;
+    top: 0;
+    left: 0;
+    pointer-events: none;
     image-rendering: pixelated;
     image-rendering: crisp-edges;
 }
@@ -309,6 +323,7 @@ body {
     top: 0;
     left: 0;
     pointer-events: none;
+    z-index: 1000;
 }
 
 #selection-canvas {
@@ -316,6 +331,106 @@ body {
     top: 0;
     left: 0;
     pointer-events: none;
+    z-index: 1000;
+}
+
+/* Workspace: canvas area + layers panel side by side */
+#workspace {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+    min-width: 0;
+    position: relative;
+}
+
+#workspace #canvas-container {
+    flex: 1;
+    min-width: 0;
+}
+
+/* Layers panel */
+#layers-panel {
+    width: 190px;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--win-white);
+    border-left: 1px solid var(--win-border);
+    font-size: 12px;
+}
+
+#layers-panel.hidden {
+    display: none;
+}
+
+.layers-panel-header {
+    padding: 8px 10px;
+    font-weight: 600;
+    color: var(--win-text);
+    border-bottom: 1px solid var(--win-border);
+}
+
+#layers-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 4px 0;
+}
+
+.layer-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    cursor: pointer;
+    color: var(--win-text);
+    border: 1px solid transparent;
+}
+
+.layer-row:hover {
+    background: var(--win-hover);
+}
+
+.layer-row.active {
+    background: var(--win-selected);
+    border-color: var(--win-selected-border);
+}
+
+.layer-visible {
+    accent-color: var(--win-accent);
+    width: 13px;
+    height: 13px;
+    margin: 0;
+    flex-shrink: 0;
+}
+
+.layer-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.layer-rename {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    padding: 1px 3px;
+    border: 1px solid var(--win-accent);
+    outline: none;
+    user-select: text;
+    -webkit-user-select: text;
+}
+
+@media (max-width: 700px) {
+    #layers-panel {
+        display: none;
+    }
+}
+
+/* Canvas Resize Handles (above every layer) */
+.resize-handle {
+    z-index: 1001;
 }
 
 /* Canvas Resize Handles */

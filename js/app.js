@@ -85,6 +85,13 @@
     let selectionCanvas, selectionCtx;
     let canvasWrapper, canvasContainer;
 
+    // ==================== LAYERS STATE ====================
+    // layers[0] is the bottom layer. Each layer owns a canvas (layer.canvas).
+    // The active layer is edited through mainCanvas/mainCtx; its own layer.canvas is hidden.
+    let layers = [];
+    let activeLayerId = null;
+    let layerSeq = 0;
+
     // ==================== COLOR PALETTE ====================
     const defaultColors = [
         // Row 1 - Dark colors
@@ -133,6 +140,8 @@
         }
 
         initCanvas();
+        initLayers();
+        setupLayerControls();
         initColorPalette();
         initColorPicker();
         setupEventListeners();
@@ -253,31 +262,48 @@
         previewCanvas.style.height = h + 'px';
         selectionCanvas.style.width = w + 'px';
         selectionCanvas.style.height = h + 'px';
+
+        layers.forEach(layer => {
+            layer.canvas.style.width = w + 'px';
+            layer.canvas.style.height = h + 'px';
+        });
     }
 
     function resizeAllCanvases(newWidth, newHeight, preserveContent = true) {
-        const tempCanvas = document.createElement('canvas');
-        if (preserveContent) {
-            tempCanvas.width = state.canvasWidth;
-            tempCanvas.height = state.canvasHeight;
-            tempCanvas.getContext('2d').drawImage(mainCanvas, 0, 0);
-        }
+        const oldWidth = state.canvasWidth;
+        const oldHeight = state.canvasHeight;
+
+        // Keep each layer's pixels before the canvases are resized (resizing clears them)
+        const saved = layers.map(layer => {
+            if (!preserveContent) return null;
+            const tempCanvas = document.createElement('canvas');
+            tempCanvas.width = oldWidth;
+            tempCanvas.height = oldHeight;
+            tempCanvas.getContext('2d').drawImage(getLayerSurface(layer), 0, 0);
+            return tempCanvas;
+        });
 
         state.canvasWidth = newWidth;
         state.canvasHeight = newHeight;
-        mainCanvas.width = newWidth;
-        mainCanvas.height = newHeight;
         previewCanvas.width = newWidth;
         previewCanvas.height = newHeight;
         selectionCanvas.width = newWidth;
         selectionCanvas.height = newHeight;
 
-        mainCtx.fillStyle = state.color2;
-        mainCtx.fillRect(0, 0, newWidth, newHeight);
-
-        if (preserveContent) {
-            mainCtx.drawImage(tempCanvas, 0, 0);
-        }
+        layers.forEach((layer, index) => {
+            const surface = getLayerSurface(layer);
+            surface.width = newWidth;
+            surface.height = newHeight;
+            const ctx = surface.getContext('2d', { willReadFrequently: true });
+            // Only the bottom layer gets the background color; upper layers stay transparent
+            if (index === 0) {
+                ctx.fillStyle = state.color2;
+                ctx.fillRect(0, 0, newWidth, newHeight);
+            }
+            if (saved[index]) {
+                ctx.drawImage(saved[index], 0, 0);
+            }
+        });
 
         updateCanvasSize();
         updateStatus();
@@ -1267,13 +1293,13 @@
         if (!state.selection) return;
 
         const { x, y, width, height } = state.selection;
-        const imageData = mainCtx.getImageData(x, y, width, height);
+        const crops = layers.map(layer => getLayerCtx(layer).getImageData(x, y, width, height));
 
         resizeAllCanvases(width, height, false);
-        mainCtx.putImageData(imageData, 0, 0);
+        layers.forEach((layer, i) => getLayerCtx(layer).putImageData(crops[i], 0, 0));
 
         clearSelection();
-        saveHistory();
+        saveHistory(true);
     }
 
     // ==================== CLIPBOARD ====================
@@ -1291,7 +1317,7 @@
         commitFloatingSelection();
         state.clipboardData = null;
         try {
-            mainCanvas.toBlob(blob => {
+            compositeCanvas().toBlob(blob => {
                 if (!blob || !navigator.clipboard || !window.ClipboardItem) {
                     showToast('Copy not supported here. Use File > Save instead.');
                     return;
@@ -1308,7 +1334,7 @@
     // Phone/tablet share sheet (Web Share API with files)
     function shareImage() {
         commitFloatingSelection();
-        mainCanvas.toBlob(blob => {
+        compositeCanvas().toBlob(blob => {
             if (!blob) return;
             const file = new File([blob], (state.fileName || 'Untitled') + '.png', { type: 'image/png' });
             if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -1590,9 +1616,6 @@
     }
 
     function rotateCanvas(degrees) {
-        const tempCanvas = document.createElement('canvas');
-        const tempCtx = tempCanvas.getContext('2d');
-
         let newW, newH;
         if (degrees === 90 || degrees === -90) {
             newW = state.canvasHeight;
@@ -1602,36 +1625,45 @@
             newH = state.canvasHeight;
         }
 
-        tempCanvas.width = newW;
-        tempCanvas.height = newH;
-
-        tempCtx.translate(newW / 2, newH / 2);
-        tempCtx.rotate(degrees * Math.PI / 180);
-        tempCtx.drawImage(mainCanvas, -state.canvasWidth / 2, -state.canvasHeight / 2);
+        // Rotate every layer into its own temp canvas first
+        const rotated = layers.map(layer => {
+            const tempCanvas = document.createElement('canvas');
+            tempCanvas.width = newW;
+            tempCanvas.height = newH;
+            const tempCtx = tempCanvas.getContext('2d');
+            tempCtx.translate(newW / 2, newH / 2);
+            tempCtx.rotate(degrees * Math.PI / 180);
+            tempCtx.drawImage(getLayerSurface(layer), -state.canvasWidth / 2, -state.canvasHeight / 2);
+            return tempCanvas;
+        });
 
         resizeAllCanvases(newW, newH, false);
-        mainCtx.drawImage(tempCanvas, 0, 0);
-        saveHistory();
+        layers.forEach((layer, i) => getLayerCtx(layer).drawImage(rotated[i], 0, 0));
+        saveHistory(true);
     }
 
     function flipCanvas(direction) {
-        const tempCanvas = document.createElement('canvas');
-        tempCanvas.width = state.canvasWidth;
-        tempCanvas.height = state.canvasHeight;
-        const tempCtx = tempCanvas.getContext('2d');
+        layers.forEach(layer => {
+            const surface = getLayerSurface(layer);
+            const tempCanvas = document.createElement('canvas');
+            tempCanvas.width = state.canvasWidth;
+            tempCanvas.height = state.canvasHeight;
+            const tempCtx = tempCanvas.getContext('2d');
 
-        if (direction === 'horizontal') {
-            tempCtx.translate(state.canvasWidth, 0);
-            tempCtx.scale(-1, 1);
-        } else {
-            tempCtx.translate(0, state.canvasHeight);
-            tempCtx.scale(1, -1);
-        }
-        tempCtx.drawImage(mainCanvas, 0, 0);
+            if (direction === 'horizontal') {
+                tempCtx.translate(state.canvasWidth, 0);
+                tempCtx.scale(-1, 1);
+            } else {
+                tempCtx.translate(0, state.canvasHeight);
+                tempCtx.scale(1, -1);
+            }
+            tempCtx.drawImage(surface, 0, 0);
 
-        mainCtx.clearRect(0, 0, state.canvasWidth, state.canvasHeight);
-        mainCtx.drawImage(tempCanvas, 0, 0);
-        saveHistory();
+            const ctx = surface.getContext('2d', { willReadFrequently: true });
+            ctx.clearRect(0, 0, state.canvasWidth, state.canvasHeight);
+            ctx.drawImage(tempCanvas, 0, 0);
+        });
+        saveHistory(true);
     }
 
     // ==================== SHAPES ====================
@@ -2324,7 +2356,8 @@
 
     // ==================== COLOR PICKER (eyedropper) ====================
     function pickColor(x, y, isSecondary) {
-        const pixel = mainCtx.getImageData(Math.floor(x), Math.floor(y), 1, 1).data;
+        // Sample what the user sees: all visible layers combined
+        const pixel = compositeCanvas().getContext('2d').getImageData(Math.floor(x), Math.floor(y), 1, 1).data;
         const color = rgbToHex(pixel[0], pixel[1], pixel[2]);
         if (isSecondary) state.color2 = color;
         else state.color1 = color;
@@ -2466,18 +2499,305 @@
         input.style.textDecoration = textDecoration;
     }
 
-    // ==================== HISTORY ====================
-    function saveHistory() {
-        state.history = state.history.slice(0, state.historyIndex + 1);
-        const imageData = mainCtx.getImageData(0, 0, state.canvasWidth, state.canvasHeight);
-        state.history.push({
-            imageData: imageData,
-            width: state.canvasWidth,
-            height: state.canvasHeight
+    // ==================== LAYERS ====================
+    function getLayerSurface(layer) {
+        return layer.id === activeLayerId ? mainCanvas : layer.canvas;
+    }
+
+    function getLayerCtx(layer) {
+        return getLayerSurface(layer).getContext('2d', { willReadFrequently: true });
+    }
+
+    function getActiveLayer() {
+        return layers.find(l => l.id === activeLayerId);
+    }
+
+    // Creates a layer object with its own transparent canvas. Pass an id to restore a layer from history.
+    function createLayerObj(name, id) {
+        if (id === undefined) {
+            layerSeq++;
+            id = layerSeq;
+        } else if (id > layerSeq) {
+            layerSeq = id;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = state.canvasWidth;
+        canvas.height = state.canvasHeight;
+        canvas.className = 'layer-canvas';
+        canvasWrapper.insertBefore(canvas, previewCanvas);
+        return { id: id, name: name, visible: true, canvas: canvas };
+    }
+
+    // One white background layer, the starting point for a new document
+    function initLayers() {
+        layers = [];
+        const base = createLayerObj('Background');
+        layers.push(base);
+        activeLayerId = base.id;
+        updateCanvasSize();
+        updateLayerStacking();
+        renderLayersPanel();
+    }
+
+    // Used by New and Open: drop all layers and start again with one background layer
+    function resetLayers() {
+        layers.forEach(l => l.canvas.remove());
+        initLayers();
+    }
+
+    // layers[0] is the bottom. The active layer is shown by mainCanvas, so it takes that layer's z-index.
+    function updateLayerStacking() {
+        layers.forEach((layer, i) => {
+            const isActive = layer.id === activeLayerId;
+            const surface = getLayerSurface(layer);
+            surface.style.zIndex = String(i + 1);
+            surface.style.opacity = layer.visible ? '1' : '0';
+            layer.canvas.style.display = isActive ? 'none' : '';
         });
+    }
+
+    // Moves editing to another layer: store the active pixels, then load the target's pixels
+    function setActiveLayer(id) {
+        if (id === activeLayerId) return;
+        const target = layers.find(l => l.id === id);
+        if (!target) return;
+
+        commitFloatingSelection();
+        const textInput = document.getElementById('text-input');
+        if (textInput && !textInput.classList.contains('hidden') && textInput.value.trim()) {
+            commitText();
+        }
+        hideTextInput();
+
+        const current = getActiveLayer();
+        if (current) {
+            const ctx = current.canvas.getContext('2d', { willReadFrequently: true });
+            ctx.clearRect(0, 0, state.canvasWidth, state.canvasHeight);
+            ctx.drawImage(mainCanvas, 0, 0);
+        }
+
+        activeLayerId = id;
+        mainCtx.clearRect(0, 0, state.canvasWidth, state.canvasHeight);
+        mainCtx.drawImage(target.canvas, 0, 0);
+
+        clearSelection();
+        updateLayerStacking();
+        renderLayersPanel();
+    }
+
+    function addLayer() {
+        commitFloatingSelection();
+        const index = layers.findIndex(l => l.id === activeLayerId);
+        const layer = createLayerObj('Layer ' + (layerSeq + 1));
+        layers.splice(index + 1, 0, layer);
+        setActiveLayer(layer.id);
+        saveHistory(true);
+    }
+
+    function duplicateLayer() {
+        commitFloatingSelection();
+        const source = getActiveLayer();
+        if (!source) return;
+        const copy = createLayerObj(source.name + ' copy');
+        copy.visible = source.visible;
+        copy.canvas.getContext('2d').drawImage(mainCanvas, 0, 0);
+        layers.splice(layers.indexOf(source) + 1, 0, copy);
+        setActiveLayer(copy.id);
+        saveHistory(true);
+    }
+
+    function deleteLayer() {
+        if (layers.length <= 1) {
+            showToast('The last layer cannot be deleted.');
+            return;
+        }
+        commitFloatingSelection();
+        const index = layers.findIndex(l => l.id === activeLayerId);
+        const target = layers[index];
+        const neighbor = layers[index - 1] || layers[index + 1];
+        setActiveLayer(neighbor.id);
+        layers.splice(layers.indexOf(target), 1);
+        target.canvas.remove();
+        updateLayerStacking();
+        renderLayersPanel();
+        saveHistory(true);
+    }
+
+    function moveLayer(delta) {
+        const index = layers.findIndex(l => l.id === activeLayerId);
+        const target = index + delta;
+        if (index < 0 || target < 0 || target >= layers.length) return;
+        commitFloatingSelection();
+        [layers[index], layers[target]] = [layers[target], layers[index]];
+        updateLayerStacking();
+        renderLayersPanel();
+        saveHistory(true);
+    }
+
+    function toggleLayerVisibility(id) {
+        const layer = layers.find(l => l.id === id);
+        if (!layer) return;
+        layer.visible = !layer.visible;
+        updateLayerStacking();
+        renderLayersPanel();
+        saveHistory(true);
+    }
+
+    function renameLayer(id, name) {
+        const layer = layers.find(l => l.id === id);
+        const clean = name.trim().slice(0, 40);
+        if (layer && clean && clean !== layer.name) {
+            layer.name = clean;
+            saveHistory(true);
+        }
+        renderLayersPanel();
+    }
+
+    function startRenameLayer(id, nameEl) {
+        const layer = layers.find(l => l.id === id);
+        if (!layer) return;
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'layer-rename';
+        input.value = layer.name;
+        input.maxLength = 40;
+
+        let done = false;
+        const finish = (commit) => {
+            if (done) return;
+            done = true;
+            if (commit) renameLayer(id, input.value);
+            else renderLayersPanel();
+        };
+        input.addEventListener('keydown', (e) => {
+            e.stopPropagation();
+            if (e.key === 'Enter') finish(true);
+            else if (e.key === 'Escape') finish(false);
+        });
+        input.addEventListener('blur', () => finish(true));
+        input.addEventListener('click', (e) => e.stopPropagation());
+        input.addEventListener('dblclick', (e) => e.stopPropagation());
+
+        nameEl.replaceWith(input);
+        input.focus();
+        input.select();
+    }
+
+    // Layers panel: top layer listed first, as in MS Paint
+    function renderLayersPanel() {
+        const list = document.getElementById('layers-list');
+        if (!list) return;
+        list.innerHTML = '';
+        for (let i = layers.length - 1; i >= 0; i--) {
+            const layer = layers[i];
+            const row = document.createElement('div');
+            row.className = 'layer-row' + (layer.id === activeLayerId ? ' active' : '');
+            row.title = 'Click to select. Double-click to rename.';
+
+            const eye = document.createElement('input');
+            eye.type = 'checkbox';
+            eye.className = 'layer-visible';
+            eye.checked = layer.visible;
+            eye.title = 'Show or hide layer';
+            eye.addEventListener('change', () => toggleLayerVisibility(layer.id));
+
+            const name = document.createElement('span');
+            name.className = 'layer-name';
+            name.textContent = layer.name;
+            name.addEventListener('dblclick', (e) => {
+                e.stopPropagation();
+                startRenameLayer(layer.id, name);
+            });
+
+            row.append(eye, name);
+            row.addEventListener('click', (e) => {
+                if (e.target === eye) return;
+                if (layer.id !== activeLayerId) setActiveLayer(layer.id);
+            });
+            list.appendChild(row);
+        }
+    }
+
+    function setupLayerControls() {
+        const bind = (id, fn) => {
+            const el = document.getElementById(id);
+            if (el) el.addEventListener('click', fn);
+        };
+        bind('btn-layer-add', addLayer);
+        bind('btn-layer-dup', duplicateLayer);
+        bind('btn-layer-del', deleteLayer);
+        bind('btn-layer-up', () => moveLayer(1));
+        bind('btn-layer-down', () => moveLayer(-1));
+
+        const toggle = document.getElementById('btn-layers-panel');
+        const panel = document.getElementById('layers-panel');
+        if (toggle && panel) {
+            toggle.classList.add('active');
+            toggle.addEventListener('click', () => {
+                const hidden = panel.classList.toggle('hidden');
+                toggle.classList.toggle('active', !hidden);
+            });
+        }
+    }
+
+    // Flattened picture of every visible layer (save, print, copy, share).
+    // fillWhite is for formats without transparency (JPEG, BMP).
+    function compositeCanvas(fillWhite = false) {
+        const out = document.createElement('canvas');
+        out.width = state.canvasWidth;
+        out.height = state.canvasHeight;
+        const ctx = out.getContext('2d');
+        if (fillWhite) {
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, out.width, out.height);
+        }
+        layers.forEach(layer => {
+            if (layer.visible) ctx.drawImage(getLayerSurface(layer), 0, 0);
+        });
+        return out;
+    }
+
+    // ==================== HISTORY ====================
+    // Two kinds of entries:
+    //  - 'full'  : layer structure changed (or whole-canvas edit). Stores pixels of every layer.
+    //  - 'pixel' : only the active layer's pixels changed. Stores that layer's pixels.
+    // Any state's pixels for a layer = the latest entry (scanning back) that holds that layer's pixels.
+    function saveHistory(fullSnapshot = false) {
+        state.history = state.history.slice(0, state.historyIndex + 1);
+        const width = state.canvasWidth;
+        const height = state.canvasHeight;
+        const meta = {
+            width: width,
+            height: height,
+            activeLayerId: activeLayerId,
+            layers: layers.map(l => ({ id: l.id, name: l.name, visible: l.visible }))
+        };
+        const prev = state.history[state.historyIndex];
+        const structureChanged = !prev || fullSnapshot || !sameLayerStructure(prev.meta, meta);
+
+        let entry;
+        if (structureChanged) {
+            const pixels = new Map();
+            layers.forEach(layer => {
+                pixels.set(layer.id, getLayerCtx(layer).getImageData(0, 0, width, height));
+            });
+            entry = { kind: 'full', meta: meta, pixels: pixels };
+        } else {
+            entry = {
+                kind: 'pixel',
+                meta: meta,
+                layerId: activeLayerId,
+                imageData: mainCtx.getImageData(0, 0, width, height)
+            };
+        }
+        state.history.push(entry);
         state.historyIndex++;
 
         if (state.history.length > state.maxHistory) {
+            // The new oldest entry must be self-contained, so expand it into a full snapshot first
+            if (state.history[1] && state.history[1].kind === 'pixel') {
+                state.history[1] = expandHistoryEntry(1);
+            }
             state.history.shift();
             state.historyIndex--;
         }
@@ -2505,14 +2825,71 @@
         updateUndoRedoButtons();
     }
 
-    function restoreHistoryState() {
-        const historyItem = state.history[state.historyIndex];
+    function sameLayerStructure(a, b) {
+        if (!a || !b) return false;
+        if (a.width !== b.width || a.height !== b.height) return false;
+        if (a.layers.length !== b.layers.length) return false;
+        return a.layers.every((l, i) => {
+            const o = b.layers[i];
+            return l.id === o.id && l.name === o.name && l.visible === o.visible;
+        });
+    }
 
-        if (historyItem.width !== state.canvasWidth || historyItem.height !== state.canvasHeight) {
-            resizeAllCanvases(historyItem.width, historyItem.height, false);
+    // Latest pixels of one layer at history index k (null if none recorded)
+    function findLayerPixels(k, layerId) {
+        for (let j = k; j >= 0; j--) {
+            const e = state.history[j];
+            if (e.kind === 'full') {
+                if (e.pixels.has(layerId)) return e.pixels.get(layerId);
+            } else if (e.layerId === layerId) {
+                return e.imageData;
+            }
+        }
+        return null;
+    }
+
+    // Turn a 'pixel' entry into a self-contained 'full' entry
+    function expandHistoryEntry(k) {
+        const entry = state.history[k];
+        const pixels = new Map();
+        entry.meta.layers.forEach(l => {
+            const data = findLayerPixels(k, l.id);
+            if (data) pixels.set(l.id, data);
+        });
+        return { kind: 'full', meta: entry.meta, pixels: pixels };
+    }
+
+    function restoreHistoryState() {
+        const index = state.historyIndex;
+        const meta = state.history[index].meta;
+
+        if (meta.width !== state.canvasWidth || meta.height !== state.canvasHeight) {
+            resizeAllCanvases(meta.width, meta.height, false);
         }
 
-        mainCtx.putImageData(historyItem.imageData, 0, 0);
+        // Rebuild the layer list to match this history state
+        const existing = new Map(layers.map(l => [l.id, l]));
+        const wanted = new Set(meta.layers.map(l => l.id));
+        layers.forEach(l => {
+            if (!wanted.has(l.id)) l.canvas.remove();
+        });
+        layers = meta.layers.map(m => {
+            const layer = existing.get(m.id) || createLayerObj(m.name, m.id);
+            layer.name = m.name;
+            layer.visible = m.visible;
+            return layer;
+        });
+        activeLayerId = layers.some(l => l.id === meta.activeLayerId) ? meta.activeLayerId : layers[0].id;
+
+        layers.forEach(layer => {
+            const ctx = getLayerCtx(layer);
+            ctx.clearRect(0, 0, state.canvasWidth, state.canvasHeight);
+            const data = findLayerPixels(index, layer.id);
+            if (data) ctx.putImageData(data, 0, 0);
+        });
+
+        updateLayerStacking();
+        renderLayersPanel();
     }
 
     function updateUndoRedoButtons() {
@@ -2529,12 +2906,13 @@
         state.fileName = 'Untitled';
         state.isModified = false;
 
+        resetLayers();
         resizeAllCanvases(800, 600, false);
         mainCtx.fillStyle = '#FFFFFF';
         mainCtx.fillRect(0, 0, 800, 600);
 
         clearSelection();
-        saveHistory();
+        saveHistory(true);
         updateTitle();
     }
 
@@ -2569,6 +2947,7 @@
                 }
 
                 commitFloatingSelection();
+                resetLayers();
                 resizeAllCanvases(img.width, img.height, false);
                 mainCtx.drawImage(img, 0, 0);
 
@@ -2576,7 +2955,7 @@
                 state.isModified = false;
                 state.history = [];
                 state.historyIndex = -1;
-                saveHistory();
+                saveHistory(true);
                 updateTitle();
             } catch (error) {
                 console.error('Error loading image:', error);
@@ -2619,7 +2998,8 @@
         const info = formatInfo[format] || formatInfo['png'];
 
         try {
-            mainCanvas.toBlob(blob => {
+            // Formats without alpha (JPEG, BMP) need a white background behind transparent layers
+            compositeCanvas(info.mime !== 'image/png').toBlob(blob => {
                 if (!blob) {
                     alert('Failed to save image. Try a different format.');
                     return;
@@ -2643,7 +3023,7 @@
     function quickSave() {
         // Quick save as PNG
         commitFloatingSelection();
-        mainCanvas.toBlob(blob => {
+        compositeCanvas().toBlob(blob => {
             const a = document.createElement('a');
             a.href = URL.createObjectURL(blob);
             a.download = state.fileName + '.png';
@@ -2666,7 +3046,7 @@
             return;
         }
 
-        const imgData = mainCanvas.toDataURL('image/png');
+        const imgData = compositeCanvas().toDataURL('image/png');
         printWindow.document.write(`
             <!DOCTYPE html>
             <html>
@@ -2688,7 +3068,7 @@
 
     function sendEmail() {
         commitFloatingSelection();
-        mainCanvas.toBlob(blob => {
+        compositeCanvas().toBlob(blob => {
             // Create a link to download the image first
             const url = URL.createObjectURL(blob);
             const link = document.createElement('a');
@@ -2706,7 +3086,7 @@
 
     function setAsWallpaper() {
         commitFloatingSelection();
-        mainCanvas.toBlob(blob => {
+        compositeCanvas().toBlob(blob => {
             const url = URL.createObjectURL(blob);
             const link = document.createElement('a');
             link.href = url;
@@ -3552,6 +3932,7 @@
             const img = new Image();
             img.onload = () => {
                 commitFloatingSelection();
+                resetLayers();
                 resizeAllCanvases(img.width, img.height, false);
                 mainCtx.drawImage(img, 0, 0);
 
@@ -3559,7 +3940,7 @@
                 state.isModified = false;
                 state.history = [];
                 state.historyIndex = -1;
-                saveHistory();
+                saveHistory(true);
                 updateTitle();
                 URL.revokeObjectURL(img.src);
             };
